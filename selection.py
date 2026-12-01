@@ -6,7 +6,6 @@ import secrets
 
 from astrbot.api import logger
 from astrbot.api.event import AstrMessageEvent
-from astrbot.api.message_components import Node, Plain
 from astrbot.core.utils.session_waiter import (
     FILTERS,
     SessionController,
@@ -224,14 +223,7 @@ class _Menu:
             except Exception as exc:
                 logger.warning("[MatsukoCover] QQ card failed: %s", type(exc).__name__)
                 self.cards = False
-        if event.get_platform_name() == "aiocqhttp":
-            await event.send(
-                event.chain_result(
-                    [Node(uin=1109587454, name="松子", content=[Plain(text)])]
-                )
-            )
-        else:
-            await event.send(event.plain_result(text).use_markdown(False))
+        await event.send(event.plain_result(text).use_markdown(False))
 
     async def _send_buttons(
         self, event: AstrMessageEvent, text: str, visible: list[tuple[int, str]]
@@ -458,19 +450,12 @@ class CoverSelectionUI:
             self._pending.pop(key, None)
 
     async def send_list(self, event: AstrMessageEvent, text: str) -> None:
-        """Render model listings without unsupported forwarded nodes on QQ Official.
+        """Render model listings as QQ Official cards or regular bot messages.
 
         Args:
             event: Destination message event.
             text: Complete model listing to display.
         """
-        if event.get_platform_name() == "aiocqhttp":
-            await event.send(
-                event.chain_result(
-                    [Node(uin=1109587454, name="松子", content=[Plain(text)])]
-                )
-            )
-            return
         await self.send_card(event, "🎙️ 翻唱音色", text)
 
     async def send_card(

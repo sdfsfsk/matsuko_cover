@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from astrbot.api.message_components import Plain
 from matsuko_cover_under_test import api as plugin_api
 from matsuko_cover_under_test import main as plugin_main
 from matsuko_cover_under_test.selection import CoverSelectionUI
@@ -56,6 +57,7 @@ async def test_cover_sources_use_latest_selection_event(monkeypatch, engine, qq_
         model_name="model_a",
         key_shift=None if engine == "svcvc" else 0,
         api_type=engine,
+        seed_override=None,
     )
     if qq_music:
         music.close.assert_awaited_once()
@@ -84,18 +86,24 @@ async def test_cancel_song_selection_never_starts_inference():
 @pytest.mark.parametrize(
     "handler", ["refresh_rvc_models", "refresh_svc_models", "refresh_svcvc_profiles"]
 )
-async def test_refresh_lists_are_visible_on_qq_official(handler):
+@pytest.mark.parametrize("platform", ["qq_official", "aiocqhttp"])
+async def test_refresh_lists_are_visible_without_forwarding(handler, platform):
     plugin = plugin_main.MusicPlugin.__new__(plugin_main.MusicPlugin)
     plugin.selection_ui = CoverSelectionUI()
     plugin._update_models_from_api = AsyncMock()
     plugin.get_models_display_list = lambda api_type: ("1. 官方示例音色", ["voice_1"])
-    event = FakeEvent()
+    event = FakeEvent(platform=platform)
 
     _ = [part async for part in getattr(plugin, handler)(event)]
 
-    payload = event.bot.api.post_group_message.await_args.kwargs
-    assert "官方示例音色" in payload["markdown"]["content"]
-    assert event.sent == []
+    if platform == "qq_official":
+        payload = event.bot.api.post_group_message.await_args.kwargs
+        assert "官方示例音色" in payload["markdown"]["content"]
+        assert event.sent == []
+    else:
+        event.bot.api.post_group_message.assert_not_awaited()
+        assert isinstance(event.sent[0].chain[0], Plain)
+        assert "官方示例音色" in event.sent[0].get_plain_text()
 
 
 @pytest.mark.asyncio
@@ -135,6 +143,8 @@ async def test_commands_select_song_and_voice_using_native_cards(
     monkeypatch.setattr(plugin_main, "QQ_MUSIC_AVAILABLE", True)
     command = ("qq" if qq_music else "") + engine
     event = FakeEvent(command + " 测试歌曲")
+    if engine == "svcvc":
+        event.message_str += " -3 --random" if qq_music else " --seed 0 -3"
     if not callback:
         event.bot._connection = object()
 
@@ -174,6 +184,12 @@ async def test_commands_select_song_and_voice_using_native_cards(
         kwargs = plugin._send_song.await_args.kwargs
         assert kwargs["song"]["name"] == "歌曲乙" and kwargs["model_name"] == "voice_a"
         assert kwargs["api_type"] == engine
+        if engine == "svcvc":
+            assert kwargs["seed_override"] == ("random" if qq_music else 0)
+            assert kwargs["key_shift"] == -3
+        else:
+            assert kwargs["seed_override"] is None
+        music.fetch_data.assert_awaited_once_with(keyword="测试歌曲", limit=10)
         payload = event.bot.api.post_group_message.await_args.kwargs
         assert "开始翻唱" in payload["markdown"]["content"]
         if callback:

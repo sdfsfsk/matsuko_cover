@@ -10,7 +10,7 @@ import json
 import secrets
 import sys
 from datetime import datetime
-from typing import Optional, Dict, List, Any, Set
+from typing import Optional, Dict, List, Any, Set, Literal
 import traceback
 from contextlib import asynccontextmanager
 from astrbot.api.event import filter, AstrMessageEvent, MessageEventResult
@@ -30,12 +30,45 @@ except ImportError:
 from .selection import CoverSelectionUI
 
 MODEL_ALIAS_SEPARATOR = "|||"
+SVCVC_MAX_SEED = (1 << 32) - 1
+SVCVC_SEED_USAGE = "[--seed <整数> | --random]"
+SvcvcSeedOverride = int | Literal["random"] | None
+
+
+def _parse_svcvc_seed_options(args: list[str]) -> tuple[list[str], SvcvcSeedOverride]:
+    """Separate a per-request seed override from the existing positional arguments."""
+    positional = []
+    override: SvcvcSeedOverride = None
+    tokens = iter(args)
+    for token in tokens:
+        flag, separator, value = token.partition("=")
+        if flag not in ("--seed", "--random"):
+            positional.append(token)
+            continue
+        if override is not None:
+            raise ValueError("请只使用一次 --seed 或 --random，两者不能同时使用。")
+        if flag == "--random":
+            if separator:
+                raise ValueError("--random 不需要参数。")
+            override = "random"
+            continue
+        if not separator:
+            value = next(tokens, "")
+        error = f"--seed 需要 0 到 {SVCVC_MAX_SEED} 之间的整数。"
+        if not re.fullmatch(r"[0-9]+", value):
+            raise ValueError(error)
+        digits = value.lstrip("0") or "0"
+        if len(digits) > 10 or int(digits) > SVCVC_MAX_SEED:
+            raise ValueError(error)
+        override = int(digits)
+    return positional, override
+
 
 @register(
     "astrbot_plugin_matsuko_cover",
     "Matsuko",
     "RVC/SVC/SoulX-SVCVC翻唱网易云/QQ音乐歌曲（支持LLM智能调用、智能错误反馈、QQ音乐风控自动重试）",
-    "2.13.0",
+    "2.14.0",
     "https://github.com/sdfsfsk/matsuko_cover",
 )
 class MusicPlugin(Star):
@@ -166,7 +199,7 @@ class MusicPlugin(Star):
             logger.warning("svcvc_cfg 配置格式错误，使用默认值 1.0")
             self.svcvc_cfg = 1.0
         try:
-            self.svcvc_seed = max(0, min(4294967295, int(config.get("svcvc_seed", 42))))
+            self.svcvc_seed = max(0, min(SVCVC_MAX_SEED, int(config.get("svcvc_seed", 42))))
         except (TypeError, ValueError):
             logger.warning("svcvc_seed 配置格式错误，使用默认值 42")
             self.svcvc_seed = 42
@@ -952,6 +985,9 @@ class MusicPlugin(Star):
         self._clear_active_gradio_job(event, job)
         return result
 
+    def _use_random_svcvc_seed(self, seed_override: SvcvcSeedOverride) -> bool:
+        return self.svcvc_random_seed if seed_override is None else seed_override == "random"
+
     async def _predict_cover(
         self,
         event: AstrMessageEvent,
@@ -959,6 +995,8 @@ class MusicPlugin(Star):
         song_name_src: str,
         model_name: str,
         key_shift: Optional[int],
+        *,
+        seed_override: SvcvcSeedOverride = None,
     ) -> tuple[Any, bool, Optional[int]]:
         """Submit one conversion using the parameter contract of the selected engine."""
         api_type = str(api_type).lower()
@@ -967,11 +1005,13 @@ class MusicPlugin(Star):
 
         async with self._get_gradio_client(base_url) as client:
             if api_type == "svcvc":
-                effective_seed = (
-                    secrets.randbelow(4294967296)
-                    if self.svcvc_random_seed
-                    else self.svcvc_seed
-                )
+                random_seed = self._use_random_svcvc_seed(seed_override)
+                if random_seed:
+                    effective_seed = secrets.randbelow(SVCVC_MAX_SEED + 1)
+                elif isinstance(seed_override, int):
+                    effective_seed = seed_override
+                else:
+                    effective_seed = self.svcvc_seed
                 pitch_shift = self._effective_key_shift(api_type, key_shift)
                 svcvc_kwargs = {
                     "song_name_src": song_name_src,
@@ -985,7 +1025,7 @@ class MusicPlugin(Star):
                     "n_step": self.svcvc_n_step,
                     "cfg": self.svcvc_cfg,
                     "seed": effective_seed,
-                    "random_seed": self.svcvc_random_seed,
+                    "random_seed": random_seed,
                 }
                 svcvc_kwargs.update(self._get_svcvc_msst_kwargs(client))
                 logger.info(
@@ -995,7 +1035,7 @@ class MusicPlugin(Star):
                     f"auto_shift={self.svcvc_auto_shift} | "
                     f"auto_mix={self.svcvc_auto_mix_acc} | pitch_shift={pitch_shift} | "
                     f"n_step={self.svcvc_n_step} | cfg={self.svcvc_cfg} | "
-                    f"seed={effective_seed} | random={self.svcvc_random_seed} | "
+                    f"seed={effective_seed} | random={random_seed} | "
                     f"msst_model={svcvc_kwargs.get('msst_model', 'backend-default')} | "
                     f"msst_batch={svcvc_kwargs.get('msst_batch_size', 'backend-default')} | "
                     f"msst_overlap={svcvc_kwargs.get('msst_num_overlap', 'backend-default')} | "
@@ -1968,6 +2008,7 @@ class MusicPlugin(Star):
             "网易云音乐：/rvc、/svc、/svcvc <歌名> [升降调]\n"
             "QQ 音乐：/qqrvc、/qqsvc、/qqsvcvc <歌名> [升降调]\n"
             "本地音频：发送音频后使用 /本地翻唱\n\n"
+            "SoulX-SVCVC 可加 --seed <整数> 或 --random，仅对本次翻唱生效。\n"
             "点歌后依次选择歌曲和音色，翻唱完成后发送音频。\n"
             "选择菜单支持按钮、序号、翻页和取消。\n"
             "已禁用的引擎或音乐来源以插件配置为准。\n"
@@ -2471,10 +2512,20 @@ class MusicPlugin(Star):
                 audio_path = cached[0]
         
         if not audio_path:
-            yield event.plain_result("❌ 未检测到音频文件或语音消息。\n\n用法：\n1. 在同一条消息中发送音频+文字 /本地翻唱\n2. 先发送语音/音频，然后在5分钟内发送 /本地翻唱\n\n可选参数：[模型名/序号] [rvc/svc/svcvc] [升降调]\n示例：/本地翻唱 官方示例音色 svcvc 0")
+            yield event.plain_result(
+                "❌ 未检测到音频文件或语音消息。\n\n"
+                "用法：发送音频并附上 /本地翻唱，或在发音频后 5 分钟内发送该命令。\n"
+                "可选参数：[模型名/序号] [rvc/svc/svcvc] [升降调]\n"
+                f"SoulX-SVCVC 额外支持 {SVCVC_SEED_USAGE}。\n"
+                "示例：/本地翻唱 官方示例音色 svcvc 0 --seed 12345"
+            )
             return
         
-        args = event.message_str.replace("本地翻唱", "").strip().split()
+        try:
+            args, seed_override = _parse_svcvc_seed_options(event.message_str.split()[1:])
+        except ValueError as exc:
+            yield event.plain_result(str(exc))
+            return
         model_name = None
         api_type = self.default_api_type
         key_shift = self.default_key_shift
@@ -2489,6 +2540,9 @@ class MusicPlugin(Star):
             elif len(arg) >= 1:
                 model_name = arg
 
+        if seed_override is not None and api_type != "svcvc":
+            yield event.plain_result("--seed 和 --random 仅支持 SoulX-SVCVC，请指定 svcvc。")
+            return
         if api_type == "svcvc" and not key_shift_specified:
             key_shift = None
         
@@ -2499,22 +2553,34 @@ class MusicPlugin(Star):
             )
             return
         
-        await self._execute_local_cover(event, audio_path, model_name, api_type=api_type, key_shift=key_shift)
+        await self._execute_local_cover(
+            event, audio_path, model_name, api_type=api_type, key_shift=key_shift,
+            seed_override=seed_override,
+        )
 
     async def _handle_cover(self, event: AstrMessageEvent, api_type="rvc"):
         cmd = api_type
-        args = event.message_str.replace(cmd, "").strip().split()
+        args = event.message_str.split()[1:]
 
         if not args:
+            seed_usage = f" {SVCVC_SEED_USAGE}" if api_type == "svcvc" else ""
             await self.selection_ui.send_card(
                 event,
                 f"🎵 {self._engine_display_name(api_type)} 翻唱",
-                f"用法：/{cmd} <歌名> [升降调]\n"
+                f"用法：/{cmd} <歌名> [升降调]{seed_usage}\n"
                 f"示例：/{cmd} 优しい詩。\n\n"
                 "输入歌名后，按卡片选择歌曲，再选择模型或参考音色。\n"
                 "发送 /翻唱帮助 查看所有入口。",
             )
             return
+
+        seed_override = None
+        if api_type == "svcvc":
+            try:
+                args, seed_override = _parse_svcvc_seed_options(args)
+            except ValueError as exc:
+                yield event.plain_result(str(exc))
+                return
 
         key_shift, song_name = (None if api_type == "svcvc" else 0), " ".join(args)
         if args and args[-1].lstrip("-").isdigit():
@@ -2592,24 +2658,34 @@ class MusicPlugin(Star):
             model_name=selected_model,
             key_shift=key_shift,
             api_type=api_type,
+            seed_override=seed_override,
         )
 
     async def _handle_qq_cover(self, event: AstrMessageEvent, api_type="rvc"):
         cmd = {"rvc": "qqrvc", "svc": "qqsvc", "svcvc": "qqsvcvc"}.get(
             api_type, f"qq{api_type}"
         )
-        args = event.message_str.replace(cmd, "").strip().split()
+        args = event.message_str.split()[1:]
 
         if not args:
+            seed_usage = f" {SVCVC_SEED_USAGE}" if api_type == "svcvc" else ""
             await self.selection_ui.send_card(
                 event,
                 f"🎵 {self._engine_display_name(api_type)} 翻唱",
-                f"用法：/{cmd} <歌名> [升降调]\n"
+                f"用法：/{cmd} <歌名> [升降调]{seed_usage}\n"
                 f"示例：/{cmd} 优しい詩。\n\n"
                 "输入歌名后，按卡片选择歌曲，再选择模型或参考音色。\n"
                 "发送 /翻唱帮助 查看所有入口。",
             )
             return
+
+        seed_override = None
+        if api_type == "svcvc":
+            try:
+                args, seed_override = _parse_svcvc_seed_options(args)
+            except ValueError as exc:
+                yield event.plain_result(str(exc))
+                return
 
         key_shift, song_name = (None if api_type == "svcvc" else 0), " ".join(args)
         if args and args[-1].lstrip("-").isdigit():
@@ -2694,6 +2770,7 @@ class MusicPlugin(Star):
                 model_name=selected_model,
                 key_shift=key_shift,
                 api_type=api_type,
+                seed_override=seed_override,
             )
         finally:
             await qq_api.close()
@@ -2722,7 +2799,16 @@ class MusicPlugin(Star):
             "这个选择菜单已过期，或不属于你。请重新发送点歌命令，再使用新菜单。"
         )
 
-    async def _send_song(self, event: AstrMessageEvent, song: dict, model_name: str, key_shift: Optional[int], api_type="rvc"):
+    async def _send_song(
+        self,
+        event: AstrMessageEvent,
+        song: dict,
+        model_name: str,
+        key_shift: Optional[int],
+        api_type="rvc",
+        *,
+        seed_override: SvcvcSeedOverride = None,
+    ):
         result_path = None
         temp_audio_file = None
         effective_seed = None
@@ -2829,6 +2915,7 @@ class MusicPlugin(Star):
                 song_name_src=song_input,
                 model_name=model_name,
                 key_shift=key_shift,
+                seed_override=seed_override,
             )
             
             if result_path and os.path.exists(result_path):
@@ -2836,7 +2923,7 @@ class MusicPlugin(Star):
                 if api_type == "svcvc" and effective_seed is not None:
                     await event.send(event.plain_result(
                         f"🎲 SoulX-SVCVC 本次实际种子：{effective_seed}"
-                        f"（{'随机' if self.svcvc_random_seed else '固定'}）"
+                        f"（{'随机' if self._use_random_svcvc_seed(seed_override) else '固定'}）"
                     ))
             else:
                 await event.send(event.plain_result("生成失败，后端未返回有效文件路径。"))
@@ -2861,7 +2948,9 @@ class MusicPlugin(Star):
                                     model_name: Optional[str] = None,
                                     model_index: int = 1,
                                     api_type: str = "rvc",
-                                    key_shift: Optional[int] = 0):
+                                    key_shift: Optional[int] = 0,
+                                    *,
+                                    seed_override: SvcvcSeedOverride = None):
         """本地音频翻唱核心执行逻辑"""
         if not os.path.exists(audio_path):
             await event.send(event.plain_result("❌ 音频文件不存在或已过期，请重新发送音频。"))
@@ -2942,6 +3031,7 @@ class MusicPlugin(Star):
                 song_name_src=audio_path,
                 model_name=selected_model,
                 key_shift=key_shift,
+                seed_override=seed_override,
             )
             
             if result_path and os.path.exists(result_path):
@@ -2953,7 +3043,7 @@ class MusicPlugin(Star):
                 if api_type == "svcvc" and effective_seed is not None:
                     result_msg += (
                         f"\n🎲 实际种子：{effective_seed}"
-                        f"（{'随机' if self.svcvc_random_seed else '固定'}）"
+                        f"（{'随机' if self._use_random_svcvc_seed(seed_override) else '固定'}）"
                     )
                 if self.enable_config_report:
                     actual_shift = self._effective_key_shift(api_type, key_shift)

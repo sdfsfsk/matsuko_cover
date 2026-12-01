@@ -9,7 +9,7 @@ import pytest
 from matsuko_cover_under_test.qq_callbacks import original_client
 from matsuko_cover_under_test.selection import CoverSelectionUI, _Menu
 
-from astrbot.api.message_components import Node
+from astrbot.api.message_components import Plain
 from astrbot.core.message.message_event_result import MessageEventResult
 from astrbot.core.utils.session_waiter import FILTERS, USER_SESSIONS, SessionWaiter
 
@@ -190,24 +190,19 @@ async def test_native_failure_always_sends_visible_plain_choices(failure):
     text = event.sent[0].get_plain_text()
     assert "1. 歌曲甲 - 歌手甲" in text and "2. 歌曲乙 - 歌手乙" in text
     assert "按钮暂不可用" in text
-    assert not any(isinstance(part, Node) for part in event.sent[0].chain)
+    assert all(isinstance(part, Plain) for part in event.sent[0].chain)
     await menu.send(event)
     assert event.bot.api.post_group_message.await_count == 2
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("platform", "buttons", "node"),
-    [
-        ("aiocqhttp", True, True),
-        ("telegram", True, False),
-    ],
-)
-async def test_other_modes_keep_a_readable_menu(platform, buttons, node):
+@pytest.mark.parametrize("platform", ["aiocqhttp", "telegram"])
+async def test_other_modes_send_text_without_forwarded_nodes(platform):
     event = FakeEvent(platform=platform)
-    await _Menu("选音色", ["音色一"], 30, "token", buttons).send(event)
+    await _Menu("选音色", ["音色一"], 30, "token", True).send(event)
     event.bot.api.post_group_message.assert_not_awaited()
-    assert isinstance(event.sent[0].chain[0], Node) is node
+    assert isinstance(event.sent[0].chain[0], Plain)
+    assert "1. 音色一" in event.sent[0].get_plain_text()
 
 
 @pytest.mark.asyncio
