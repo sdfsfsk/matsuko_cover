@@ -1,6 +1,6 @@
 import json
 import aiohttp
-from astrbot import logger
+from astrbot.api import logger
 
 try:
     from qqmusic_api import Client as QMClient

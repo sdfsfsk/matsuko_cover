@@ -2,7 +2,7 @@
 
 适用于 [AstrBot](https://github.com/AstrBotDevs/AstrBot) 的 AI 翻唱插件，支持 **RVC、SVC-Fusion、SoulX-SVCVC** 三种语音转换后端，以及网易云音乐、QQ 音乐、本地音频和 LLM 工具调用。
 
-> 当前版本：**v2.14.0**
+> 当前版本：**v2.14.1**
 >
 > 许可证：**GNU AGPL-3.0**
 >
@@ -208,6 +208,10 @@ SoulX-SVCVC 使用参考音频进行零样本音色转换，不需要训练 `.pt
 | `llm_force_mode` | `false` | 禁用手动命令，只允许 LLM 工具 |
 
 SoulX 在 AMD 上处理长歌曲时建议把 `inference_timeout` 和任务超时提高到 `9000` 秒。
+
+### 用户偏好存储
+
+偏好和翻唱统计保存在 AstrBot 的插件专属文件 `data/plugin_data/astrbot_plugin_matsuko_cover/user_preferences.json` 中。升级时，如果新文件不存在，会从旧版默认文件 `data/user_preferences.json` 导入，旧文件不会被修改。以前自定义过存储路径的，可以在升级前把原 JSON 文件复制到新的位置。
 
 ### SoulX 参数
 

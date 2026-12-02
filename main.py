@@ -10,13 +10,15 @@ import json
 import secrets
 import sys
 from datetime import datetime
+from tempfile import NamedTemporaryFile
 from typing import Optional, Dict, List, Any, Set, Literal
 import traceback
 from contextlib import asynccontextmanager
 from astrbot.api.event import filter, AstrMessageEvent, MessageEventResult
-from astrbot.api.star import Context, Star, register
+from astrbot.api.star import Context, Star, StarTools, register
 from astrbot.core.config.astrbot_config import AstrBotConfig
 from astrbot.core.message.components import Record, File
+from astrbot.core.utils.astrbot_path import get_astrbot_data_path
 from astrbot.api.message_components import Image as CompImage
 from astrbot.api import logger
 from functools import partial
@@ -30,6 +32,7 @@ except ImportError:
 from .selection import CoverSelectionUI
 
 MODEL_ALIAS_SEPARATOR = "|||"
+PREFERENCES_FILENAME = "user_preferences.json"
 SVCVC_MAX_SEED = (1 << 32) - 1
 SVCVC_SEED_USAGE = "[--seed <整数> | --random]"
 SvcvcSeedOverride = int | Literal["random"] | None
@@ -68,7 +71,7 @@ def _parse_svcvc_seed_options(args: list[str]) -> tuple[list[str], SvcvcSeedOver
     "astrbot_plugin_matsuko_cover",
     "Matsuko",
     "RVC/SVC/SoulX-SVCVC翻唱网易云/QQ音乐歌曲（支持LLM智能调用、智能错误反馈、QQ音乐风控自动重试）",
-    "2.14.0",
+    "2.14.1",
     "https://github.com/sdfsfsk/matsuko_cover",
 )
 class MusicPlugin(Star):
@@ -225,7 +228,6 @@ class MusicPlugin(Star):
         self.uvr5_high_end_process = config.get("uvr5_high_end_process", "mirroring")
         
         self.max_batch_size = config.get("max_batch_size", 5)
-        self.preference_storage_path = config.get("preference_storage_path", "data/user_preferences.json")
 
         self.enable_auto_key_shift = config.get("enable_auto_key_shift", False)
         self.enable_auto_key_shift_debug = config.get("enable_auto_key_shift_debug", False)
@@ -475,36 +477,61 @@ class MusicPlugin(Star):
         except Exception as e:
             logger.debug(f"发送翻唱进度提示失败: {e}")
 
-    def _load_preferences(self):
-        """加载用户偏好数据"""
+    @staticmethod
+    def _preferences_file() -> Path:
+        return StarTools.get_data_dir("astrbot_plugin_matsuko_cover") / PREFERENCES_FILENAME
+
+    def _write_preferences(self, path: Path) -> None:
+        """Atomically replace the preferences JSON within the plugin data directory."""
+        temp_path = None
+        try:
+            with NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=path.parent,
+                prefix=f".{path.name}.", suffix=".tmp", delete=False,
+            ) as temp_file:
+                temp_path = Path(temp_file.name)
+                json.dump(self.user_preferences, temp_file, ensure_ascii=False, indent=2)
+            temp_path.replace(path)
+        finally:
+            if temp_path is not None:
+                temp_path.unlink(missing_ok=True)
+
+    def _load_preferences(self) -> None:
+        """Load existing preferences, copying only the former default on upgrade."""
         if not self.enable_preference_learning:
             return
-            
-        try:
-            pref_path = Path(self.preference_storage_path)
-            if pref_path.exists():
-                with open(pref_path, 'r', encoding='utf-8') as f:
-                    self.user_preferences = json.load(f)
-                logger.info(f"已加载用户偏好数据: {len(self.user_preferences)} 个用户")
-        except Exception as e:
-            logger.error(f"加载偏好数据失败: {e}")
-            self.user_preferences = {}
 
-    async def _save_preferences(self):
+        try:
+            target = self._preferences_file()
+            # The old default is read-only and is never used once the plugin owns a copy.
+            source = target if target.exists() else Path(get_astrbot_data_path()) / PREFERENCES_FILENAME
+            if not source.is_file():
+                return
+            with source.open(encoding="utf-8") as source_file:
+                preferences = json.load(source_file)
+            if not isinstance(preferences, dict) or not all(
+                isinstance(value, dict) for value in preferences.values()
+            ):
+                raise ValueError("偏好数据格式无效")
+            self.user_preferences = preferences
+            if source != target:
+                self._write_preferences(target)
+                logger.info("已将旧版偏好迁移到插件数据目录，原文件保留")
+            logger.info("已加载用户偏好数据: %s 个用户", len(preferences))
+        except (OSError, TypeError, ValueError, RuntimeError) as exc:
+            logger.error("加载或迁移偏好数据失败: %s", exc)
+
+    async def _save_preferences(self) -> None:
         """保存用户偏好数据（异步安全）"""
         if not self.enable_preference_learning:
             return
-            
+
         async with self._pref_lock:
             try:
-                pref_path = Path(self.preference_storage_path)
-                pref_path.parent.mkdir(parents=True, exist_ok=True)
-                
-                with open(pref_path, 'w', encoding='utf-8') as f:
-                    json.dump(self.user_preferences, f, ensure_ascii=False, indent=2)
-                logger.info(f"已保存用户偏好数据: {len(self.user_preferences)} 个用户")
-            except Exception as e:
-                logger.error(f"保存偏好数据失败: {e}")
+                self._write_preferences(self._preferences_file())
+                logger.info("已保存用户偏好数据: %s 个用户", len(self.user_preferences))
+            except (OSError, TypeError, ValueError, RuntimeError) as exc:
+                logger.error("保存偏好数据失败: %s", exc)
     
     def _cleanup_old_temp_files(self):
         """清理超过24小时的旧临时文件"""

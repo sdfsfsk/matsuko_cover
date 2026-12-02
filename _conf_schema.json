@@ -243,12 +243,6 @@
     "hint": "单次批量翻唱的最大歌曲数量限制，防止滥用",
     "default": 5
   },
-  "preference_storage_path": {
-    "description": "偏好数据存储路径",
-    "type": "string",
-    "hint": "用户偏好数据的存储文件路径（JSON格式）",
-    "default": "data/user_preferences.json"
-  },
   "third_party_api_key": {
     "description": "第三方音乐API密钥 (jkapi.com)",
     "type": "string",
